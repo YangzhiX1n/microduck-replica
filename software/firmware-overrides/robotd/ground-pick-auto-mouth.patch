@@ -1,0 +1,240 @@
+diff --git a/robotd/src/control.rs b/robotd/src/control.rs
+index a02ec53..9fe1972 100644
+--- a/robotd/src/control.rs
++++ b/robotd/src/control.rs
+@@ -76,6 +76,25 @@ impl Default for Tuning {
+     }
+ }
+
++// The deployed HD-1910 pick was trained with descent ending at 0.375 and the
++// low hold ending at 0.425. Close at the start of that hold so the next pose
++// phase after the hold lifts an already closed beak.
++const HD1910_PICK_PHASE: f64 = 0.375;
++const GROUND_PICK_PREOPEN_S: f64 = 0.30;
++const GROUND_PICK_MOUTH_OPEN: f64 = 0.75;
++
++fn ground_pick_frame(phase: f64, auto_mouth: bool) -> (f64, Option<f64>) {
++    if !auto_mouth {
++        return (phase, None);
++    }
++    let open = if phase < HD1910_PICK_PHASE {
++        GROUND_PICK_MOUTH_OPEN
++    } else {
++        0.0
++    };
++    (phase.max(0.0), Some(open))
++}
++
+ /// The scripted-skill numbers, resolved per mode by `params` — from the installed set's
+ /// manifest where it says, and from the prototype's literals where it does not.
+ #[derive(Debug, Clone, PartialEq)]
+@@ -85,6 +104,7 @@ pub struct SkillTuning {
+     /// The ground pick hands back at this fraction of its cycle — the prototype's cutoff is
+     /// 0.7. Ending at 1.0 replays the reach on the way out.
+     pub ground_pick_end_phase: f64,
++    pub ground_pick_auto_mouth: bool,
+     pub ground_pick_action_scale: f64,
+     /// Gain multiplier while the pick runs.
+     pub ground_pick_gain_ratio: f64,
+@@ -104,6 +124,7 @@ impl Default for SkillTuning {
+         Self {
+             ground_pick_period: 4.0,
+             ground_pick_end_phase: robotd_params::DEFAULT_GROUND_PICK_END_PHASE,
++            ground_pick_auto_mouth: false,
+             ground_pick_action_scale: 1.0,
+             ground_pick_gain_ratio: 1.0,
+             sitstand_rise_s: robotd_params::DEFAULT_SITSTAND_RISE_S,
+@@ -117,6 +138,8 @@ impl Default for SkillTuning {
+ #[derive(Debug, Clone, PartialEq)]
+ pub struct Step {
+     pub targets: [f64; NUM_JOINTS],
++    /// The pick owns the beak for this tick, including its closed return phase.
++    pub ground_pick_mouth: Option<f64>,
+     /// Which network drove, as the wire label: `walk`, `stand`, `ground_pick`, `sit`, `rise`,
+     /// or a configured skill's own name.
+     ///
+@@ -215,7 +238,7 @@ pub struct Controller {
+     /// Previous filtered targets, kept only for the low-pass. `None` until the first tick,
+     /// so the filter starts from reality rather than dragging up from zero.
+     previous: Option<[f64; NUM_JOINTS]>,
+-    /// Ground-pick phase, 0..`skills.ground_pick_end_phase`. `None` when inactive.
++    /// Ground-pick phase. Negative values hold phase zero while the beak opens.
+     ground_pick: Option<f64>,
+     /// **A running skill switches the fall reflex off**, because `busy()` is what gates the
+     /// limp-fall predictor and any active skill makes it true. That was uncontroversial when
+@@ -282,7 +305,9 @@ impl Controller {
+         self.policy.carry_over(&from.policy);
+         self.last_action = from.last_action;
+         self.previous = from.previous;
+-        self.ground_pick = from.ground_pick;
++        if self.skills.ground_pick_auto_mouth == from.skills.ground_pick_auto_mouth {
++            self.ground_pick = from.ground_pick;
++        }
+         self.active = from.active;
+         self.sit = from.sit;
+         self.last_net = from.last_net;
+@@ -331,10 +356,21 @@ impl Controller {
+         if self.ground_pick.is_some() {
+             return Err("ground pick already running");
+         }
+-        self.ground_pick = Some(0.0);
++        let phase = if self.skills.ground_pick_auto_mouth {
++            -GROUND_PICK_PREOPEN_S / self.skills.ground_pick_period
++        } else {
++            0.0
++        };
++        self.ground_pick = Some(phase);
+         Ok(())
+     }
+
++    pub fn cancel_auto_ground_pick(&mut self) {
++        if self.skills.ground_pick_auto_mouth {
++            self.ground_pick = None;
++        }
++    }
++
+     /// Every one-shot skill this robot has, in priority order — what a client may ask for.
+     pub fn skill_names(&self) -> Vec<String> {
+         self.skills
+@@ -480,6 +516,7 @@ impl Controller {
+         // Re-encode the command for the active skill and pick the network. The priority chain
+         // is the prototype's, with its three one-shots now one entry: skill > ground pick >
+         // sit/rise > stand-by-magnitude > walk, and the skills themselves ordered by config.
++        let mut ground_pick_mouth = None;
+         let (net, effective, label) = if let Some(active) = self.active {
+             // Head and body are zeroed whatever the phase — every one-shot published so far
+             // declares them unused, and a policy trained with `zero_command_padding` expects
+@@ -502,6 +539,8 @@ impl Controller {
+             };
+             (Net::Skill(active.index), c, label)
+         } else if let Some(phase) = self.ground_pick {
++            let (phase, mouth) = ground_pick_frame(phase, self.skills.ground_pick_auto_mouth);
++            ground_pick_mouth = mouth;
+             // The twist slots carry the phase encoding; head and body are zero-padded,
+             // mirroring the training env's `zero_command_padding`.
+             let angle = std::f64::consts::TAU * phase;
+@@ -628,8 +667,15 @@ impl Controller {
+
+         // Advance the windows, after the tick that used them — the prototype advances its
+         // phase after the motor write.
+-        if let Some(phase) = self.ground_pick.as_mut() {
+-            *phase += dt / self.skills.ground_pick_period;
++        if let Some(phase) = self.ground_pick.as_mut()
++            && (!self.skills.ground_pick_auto_mouth || ground_pick_mouth.is_some())
++        {
++            let next = *phase + dt / self.skills.ground_pick_period;
++            *phase = if *phase < 0.0 && next >= 0.0 {
++                0.0
++            } else {
++                next
++            };
+             if *phase >= self.skills.ground_pick_end_phase {
+                 self.ground_pick = None;
+             }
+@@ -644,6 +690,7 @@ impl Controller {
+
+         Ok(Step {
+             targets,
++            ground_pick_mouth,
+             label,
+             gain,
+             busy: self.busy(),
+@@ -655,6 +702,17 @@ impl Controller {
+ mod tests {
+     use super::*;
+
++    #[test]
++    fn hd1910_pick_opens_at_rest_and_closes_before_lifting() {
++        assert_eq!(ground_pick_frame(-0.075, true), (0.0, Some(0.75)));
++        assert_eq!(ground_pick_frame(0.0, true), (0.0, Some(0.75)));
++        assert_eq!(ground_pick_frame(0.374, true), (0.374, Some(0.75)));
++        assert_eq!(ground_pick_frame(0.375, true), (0.375, Some(0.0)));
++        assert_eq!(ground_pick_frame(0.425, true), (0.425, Some(0.0)));
++        assert_eq!(ground_pick_frame(0.699, true), (0.699, Some(0.0)));
++        assert_eq!(ground_pick_frame(0.375, false), (0.375, None));
++    }
++
+     #[test]
+     #[ignore = "requires ONNX Runtime >= 1.23"]
+     fn recurrent_memory_resets_with_controller_feedback() {
+diff --git a/robotd/src/main.rs b/robotd/src/main.rs
+index 43ac297..64b2ac4 100644
+--- a/robotd/src/main.rs
++++ b/robotd/src/main.rs
+@@ -1634,6 +1634,12 @@ fn candidate_params(
+     Some(candidate)
+ }
+
++fn is_hd1910_ground_pick(path: &std::path::Path) -> bool {
++    path.parent().and_then(std::path::Path::file_name)
++        == Some(std::ffi::OsStr::new("b14e3a8b56ddbb8d2d831e727774a168"))
++        && path.file_name() == Some(std::ffi::OsStr::new("policy.onnx"))
++}
++
+ fn try_controller(
+     policy_cfg: &params::ResolvedPolicy,
+     limp_fall: bool,
+@@ -1654,6 +1660,10 @@ fn try_controller(
+         let skills = SkillTuning {
+             ground_pick_period: policy_cfg.ground_pick_period,
+             ground_pick_end_phase: policy_cfg.ground_pick_end_phase,
++            ground_pick_auto_mouth: policy_cfg
++                .ground_pick
++                .as_deref()
++                .is_some_and(is_hd1910_ground_pick),
+             ground_pick_action_scale: policy_cfg.ground_pick_action_scale,
+             ground_pick_gain_ratio: policy_cfg.ground_pick_gain_ratio,
+             sitstand_rise_s: policy_cfg.sitstand_rise_s,
+@@ -2854,6 +2864,10 @@ async fn control_loop<T: RobotIo>(
+             1.0
+         };
+
++        if (!driving || sensors.is_none()) && let Some(controller) = controller.as_mut() {
++            controller.cancel_auto_ground_pick();
++        }
++        let mut ground_pick_mouth = None;
+         let (mut targets, gain, moving, policy_label) = match (driving, sensors.as_ref()) {
+             // The limp-fall sequence, before anything else — `driving` is false throughout,
+             // so without this it would fall through to the hold branch and the robot would
+@@ -2890,14 +2904,18 @@ async fn control_loop<T: RobotIo>(
+             (true, Some(sensors)) => {
+                 let controller = controller.as_mut().expect("driving implies a controller");
+                 match controller.step(sensors, &command, snapshot.pose.active, dt, scale_mult) {
+-                    Ok(step) => (
+-                        step.targets,
+-                        step.gain,
+-                        // A scripted move is motion whatever the twist says; so is walking.
+-                        step.busy || command.twist_magnitude() > 0.0,
+-                        step.label,
+-                    ),
++                    Ok(step) => {
++                        ground_pick_mouth = step.ground_pick_mouth;
++                        (
++                            step.targets,
++                            step.gain,
++                            // A scripted move is motion whatever the twist says; so is walking.
++                            step.busy || command.twist_magnitude() > 0.0,
++                            step.label,
++                        )
++                    }
+                     Err(e) => {
++                        controller.cancel_auto_ground_pick();
+                         tracing::warn!(error = %e, "inference failed; holding");
+                         (hold, policy_cfg.gain, false, "held".into())
+                     }
+@@ -3090,10 +3108,13 @@ async fn control_loop<T: RobotIo>(
+             }
+         }
+
+-        // The mouth is not part of any policy; the intent is the only thing that moves it.
++        // The selected HD-1910 pick owns its beak through the approach and return.
++        // Outside the pick, the live mouth intent remains the fallback.
+         // Only while driving — a held or homing robot keeps whatever its hold pose says, so
+         // a restart cannot snap a mouth.
+-        if driving && theremin_state.is_none() && chorale_state.is_none() {
++        if let Some(open) = ground_pick_mouth {
++            targets[duck_control::model::MOUTH_INDEX] = duck_control::model::mouth_target(open);
++        } else if driving && theremin_state.is_none() && chorale_state.is_none() {
+             targets[duck_control::model::MOUTH_INDEX] =
+                 duck_control::model::mouth_target(snapshot.mouth);
+         }
