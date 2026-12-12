@@ -1,0 +1,21 @@
+[Unit]
+Description=MicroDuck Xbox R3 fallback
+After=duck-echo.service padd.service
+Wants=duck-echo.service
+PartOf=duck-echo.service
+
+[Service]
+User=radxa
+SupplementaryGroups=input robot
+ExecStart=/usr/bin/python3 -IBu /usr/local/lib/microduck-voice-fix/r3.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/microduck-studio
+ProtectHome=true
+PrivateTmp=true
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

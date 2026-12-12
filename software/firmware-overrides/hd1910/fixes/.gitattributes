@@ -1,0 +1,2 @@
+# Unified diff context contains a mandatory space before original tabs/blank lines.
+bluealsa-4.3.1-airpods.patch -text whitespace=-space-before-tab,-blank-at-eol
