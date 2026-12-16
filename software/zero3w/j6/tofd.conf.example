@@ -1,0 +1,5 @@
+[Service]
+OpenFile=/dev/gpiochip3:gpio-j6:read-only
+Nice=5
+ExecStart=
+ExecStart=/usr/local/lib/zero3w-tof-j6/tofd --config /etc/robot/feetech-ft5/robotd.toml --bus /dev/gpiochip3 --address 0x29 --no-imu --hz 5

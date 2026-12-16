@@ -1,0 +1,63 @@
+{
+ "schema": "microduck-pad-keys/1",
+ "modifiers": [
+  "lt",
+  "rt",
+  "lb",
+  "rb"
+ ],
+ "keys": {
+  "dd": "do:sit_toggle",
+  "dl": "sys:mouth_chirp",
+  "dr": "sys:mouth_wheee",
+  "l3": "sys:head_mode",
+  "lb+east": "do:laugh",
+  "lb+north": "do:mock",
+  "lb+south": "do:excited",
+  "lb+west": "do:yes_fast",
+  "lt+dd": "do:ground_pick",
+  "lt+dl": "do:kick_left",
+  "lt+dr": "do:kick_right",
+  "lt+du": "do:roulade",
+  "lt+east": "do:idle_chest",
+  "lt+north": "do:hop_stable",
+  "lt+south": "do:crouch",
+  "lt+west": "do:handstand",
+  "rb+east": "do:impatient",
+  "rb+north": "do:devastated",
+  "rb+rt": "do:defiant",
+  "rb+south": "do:angry",
+  "rb+west": "do:sad",
+  "rt+east": "do:no",
+  "rt+lt": "sys:body_mode",
+  "rt+north": "do:mmh",
+  "rt+south": "do:yes",
+  "rt+west": "do:curious"
+ },
+ "sticks": {
+  "lx": {
+   "use": "walk_y",
+   "invert": false,
+   "scale": 1,
+   "deadzone": 0.1
+  },
+  "ly": {
+   "use": "walk_x",
+   "invert": false,
+   "scale": 1,
+   "deadzone": 0.1
+  },
+  "rx": {
+   "use": "walk_yaw",
+   "invert": false,
+   "scale": 1,
+   "deadzone": 0.1
+  },
+  "ry": {
+   "use": "head_yaw",
+   "invert": false,
+   "scale": 1,
+   "deadzone": 0.1
+  }
+ }
+}

@@ -1,0 +1,22 @@
+{
+  "client": {
+    "entry": "./index.js",
+    "styles": ["./panel.css"],
+    "slots": [],
+    "publicConfig": {"label":"MicroDuck"},
+    "services": ["microduck.preview"],
+    "projections": [],
+    "id": "microduck-3w",
+    "lifetime": "profile",
+    "homeEntries": [{
+      "id": "microduck-3w",
+      "placement": "secondary",
+      "navigation": {
+        "title": "MicroDuck",
+        "titles": {"zh-CN":"小鸭任务台"},
+        "icon":"plugin",
+        "order": 50
+      }
+    }]
+  }
+}

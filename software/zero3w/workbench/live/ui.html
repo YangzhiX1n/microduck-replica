@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>只读观测 · 小鸭任务台</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css">
+<script type="module" src="/client.js"></script>
+</head>
+<body>
+<header><div class="wrap bar">
+  <div class="brand">
+    <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true">
+      <rect width="44" height="44" rx="13" fill="#123e38"/><path d="M10 27c0-7 5-14 13-14s11 6 10 14v4H10z" fill="#e0f6c9"/>
+      <path d="M28 24h8q4 0 1 4l-9 1z" fill="#ffb34b"/><circle cx="25" cy="20" r="2.6" fill="#163b35"/>
+      <path d="M17 14l-2-4m6 3 1-5" stroke="#e0f6c9" stroke-width="2.4" stroke-linecap="round"/>
+    </svg>
+    <div><small>MICRODUCK &nbsp; / &nbsp; ZERO 3W</small><h1>小鸭任务台</h1></div>
+  </div>
+  <nav><a hidden id="agnes" href="http://127.0.0.1:14177/" target="_blank" rel="noopener">Agnes ↗</a><span aria-current="page">只读观测</span><a href="/preview" target="_blank" rel="noopener">任务预演 ↗</a></nav>
+</div></header>
+<main class="wrap">
+  <div class="line link">
+    <div class="identity"><span id="mode">初始化</span><span id="device"></span></div>
+    <div class="actions"><span id="status" role="status">未连接</span><input type="file" id="clip" hidden accept="video/mp4,video/webm,video/quicktime">
+      <button id="load" hidden>本地录像</button><button id="unload" hidden>关闭录像</button><button id="connect" class="primary" disabled>连接 Studio</button></div>
+  </div>
+  <p id="error" role="alert" hidden></p>
+  <form id="login" autocomplete="off" hidden>
+    <label for="password">Studio 密码</label>
+    <input type="password" id="password" autocomplete="off" required maxlength="256">
+    <button type="submit" class="primary">登录</button>
+    <p id="notice"></p>
+  </form>
+  <div class="panels">
+    <section class="camera">
+      <div class="line"><h2>相机画面</h2><span id="videoLabel">WebRTC · 静音</span></div>
+      <div id="screen">
+        <video muted playsinline aria-label="仅接收视频"></video>
+        <div id="mark" hidden></div>
+        <div id="waiting">
+          <svg width="62" height="62" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true">
+            <rect x="7" y="17" width="50" height="35" rx="7"/><circle cx="32" cy="34" r="10"/><path d="M23 17l4-5h10l4 5M46 24h5"/>
+          </svg>
+          <span id="videoHint" role="status">连接状态后可打开预览</span>
+        </div>
+      </div>
+      <div class="line visionBar">
+        <span id="candidate">本地分析 · 仅标记候选</span>
+        <div class="targets">
+          <button id="track" aria-pressed="false" disabled>定位橙球</button>
+          <button id="paper" aria-pressed="false" disabled>识别纸团</button>
+        </div>
+      </div>
+      <input type="range" aria-label="录像进度" id="seek" min="0" max="1000" value="0" hidden>
+      <div class="line videoBar">
+        <span id="dimensions">等待视频输入</span>
+        <button id="pause" hidden>暂停录像</button>
+        <button id="video" disabled>打开预览</button>
+      </div>
+    </section>
+    <section class="metrics">
+      <div class="line"><h2>机器人状态</h2><span id="age">等待读数</span></div>
+      <dl>
+        <div><dt>电池电量</dt><dd id="battery">—</dd><p id="volts">—</p></div>
+        <div><dt>在线舵机</dt><dd id="servos">—</dd><p>飞特 HD-1910</p></div>
+        <div><dt>控制频率</dt><dd id="rate">—</dd><p id="target">—</p></div>
+        <div><dt>惯性传感器</dt><dd id="imu">—</dd><p>IMU</p></div>
+      </dl>
+      <ul>
+        <li>当前姿态<b id="posture">—</b></li>
+        <li>卸力状态<b id="estop">—</b></li>
+        <li>运行阶段<b id="phase">—</b></li>
+      </ul>
+    </section>
+  </div>
+  <section class="detection">
+    <div class="line">
+      <h2>纸团观测</h2>
+      <label id="replayControls" hidden>合成场景
+        <select id="scene">
+          <option value="single">单个纸团</option>
+          <option value="hidden">移走纸团</option>
+          <option value="pair">两个纸团</option>
+        </select>
+      </label>
+    </div>
+    <div class="readings">
+      <div>目标状态<strong id="paperStatus">未启用</strong></div>
+      <div>中心坐标 · 左上为原点<strong id="center">—</strong></div>
+      <div>规则置信度<strong id="score">—</strong></div>
+      <div><span id="clock">帧时间</span><strong id="stamp">—</strong></div>
+    </div>
+    <p id="share">仅作视觉候选，未测距，不下发动作。</p>
+  </section>
+  <section class="snapshot">
+    <div><h2>状态快照</h2><p>在「任务预演」或 Agnes 插件里导入 state.json。仅保存状态，不含画面和密码。</p></div>
+    <button id="save" class="primary" disabled>导出快照 ↓</button>
+  </section>
+  <footer><div>Studio <span id="version">—</span>　/　robotd <span id="build">—</span></div><span id="scope">只读 · 不下发动作</span></footer>
+</main>
+</body></html>

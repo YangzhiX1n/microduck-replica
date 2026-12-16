@@ -1,0 +1,375 @@
+--- a/robotd/src/control.rs
++++ b/robotd/src/control.rs
+@@ -232,6 +232,8 @@
+     /// and the caller must not overwrite it. `false` is a legacy network, which leaves the mouth
+     /// at home for the caller to drive directly, as it always has.
+     pub drives_mouth: bool,
++    /// Only a successful tick of the matching 14-output pick may own the beak.
++    pub pick_open: Option<f64>,
+ }
+ 
+ /// Where the robot is in the sit↔stand cycle.
+@@ -308,6 +310,43 @@
+     }
+ }
+ 
++// The robotd process owns the beak only for this HD-1910 legacy policy.
++// The model has 14 outputs. Its contract puts the low hold at [0.375, 0.425].
++const PICK_HASH: &str = "b14e3a8b56ddbb8d2d831e727774a168c8f5b00194e3e431ae7593a840498c69";
++const PICK_PERIOD: f64 = 4.0;
++const PICK_LEAD: f64 = 0.30 / PICK_PERIOD;
++const PICK_OPEN: f64 = 0.75;
++
++#[derive(Clone, Copy)]
++struct PickCycle {
++    phase: f64,
++    automatic: bool,
++}
++
++impl PickCycle {
++    fn new(automatic: bool) -> Self {
++        Self { phase: if automatic { -PICK_LEAD } else { 0.0 }, automatic }
++    }
++
++    fn frame(self) -> (f64, Option<f64>) {
++        if !self.automatic {
++            return (self.phase, None);
++        }
++        // Ease into the opening, then close during the model's stationary low hold.
++        let opening = ((self.phase + PICK_LEAD) / PICK_LEAD).clamp(0.0, 1.0);
++        let closing = ((0.425 - self.phase) / 0.050).clamp(0.0, 1.0);
++        let x = opening.min(closing);
++        (self.phase.max(0.0), Some(PICK_OPEN * x * x * (3.0 - 2.0 * x)))
++    }
++
++    fn advance(&mut self, dt: f64, period: f64) {
++        self.phase += dt / period;
++        if self.automatic && self.phase.abs() < 1e-10 {
++            self.phase = 0.0;
++        }
++    }
++}
++
+ pub struct Controller {
+     policy: Policy,
+     tuning: Tuning,
+@@ -323,8 +362,8 @@
+     /// Previous filtered targets, kept only for the low-pass. `None` until the first tick,
+     /// so the filter starts from reality rather than dragging up from zero.
+     previous: Option<[f64; NUM_JOINTS]>,
+-    /// Ground-pick phase, 0..`skills.ground_pick_end_phase`. `None` when inactive.
+-    ground_pick: Option<f64>,
++    /// Phase clock and mouth ownership share the lifetime of this one request.
++    ground_pick: Option<PickCycle>,
+     /// **A running skill switches the fall reflex off**, because `busy()` is what gates the
+     /// limp-fall predictor and any active skill makes it true. That was uncontroversial when
+     /// every one-shot was under a second; a skill configured to hold for ten is a robot with no
+@@ -461,7 +500,7 @@
+         self.policy.carry_over(&from.policy);
+         self.last_action = from.last_action;
+         self.previous = from.previous;
+-        self.ground_pick = from.ground_pick;
++        self.ground_pick = from.ground_pick.filter(|p| !p.automatic || self.matches_pick());
+         self.active = from.active;
+         self.sit = from.sit;
+         self.sit_settle = from.sit_settle;
+@@ -596,6 +635,35 @@
+     /// Start a one-shot ground pick. Refused while any other move runs or the robot is
+     /// sitting — see [`Self::move_blocked`]. The prototype let a pick preempt a kick's tail;
+     /// that was a pick starting from a robot on one leg.
++    pub fn start_ground_pick_for(&mut self, feetech_walk: bool) -> Result<(), &'static str> {
++        self.start_ground_pick()?;
++        if feetech_walk && self.matches_pick() {
++            self.ground_pick = Some(PickCycle::new(true));
++        }
++        Ok(())
++    }
++
++    fn matches_pick(&self) -> bool {
++        self.policy.will_stand(0.0)
++            && self.policy.family(Net::Stand) == duck_control::obs::Family::Legacy
++            && self.policy.loaded_model(Net::GroundPick).is_some_and(|m| {
++            m.sha256 == PICK_HASH
++                && self.policy.family(Net::GroundPick) == duck_control::obs::Family::Legacy
++                && self.skills.ground_pick_period == PICK_PERIOD
++                && self.skills.ground_pick_end_phase == 0.7
++        })
++    }
++
++    pub fn preopening(&self) -> bool {
++        self.ground_pick.is_some_and(|p| p.automatic && p.phase < 0.0)
++    }
++
++    pub fn interrupt_pick(&mut self) {
++        if self.ground_pick.is_some_and(|p| p.automatic) {
++            self.ground_pick = None;
++        }
++    }
++
+     pub fn start_ground_pick(&mut self) -> Result<(), &'static str> {
+         if !self.policy.has_ground_pick() {
+             return Err("no ground-pick policy loaded");
+@@ -603,7 +671,7 @@
+         if let Some(reason) = self.move_blocked(EntryPose::Standing) {
+             return Err(reason);
+         }
+-        self.ground_pick = Some(0.0);
++        self.ground_pick = Some(PickCycle::new(false));
+         Ok(())
+     }
+ 
+@@ -827,6 +895,7 @@
+         // Re-encode the command for the active skill and pick the network. The priority chain
+         // is the prototype's, with its three one-shots now one entry: skill > ground pick >
+         // sit/rise > stand-by-magnitude > walk, and the skills themselves ordered by config.
++        let mut pick_open = None;
+         let (net, effective, label) = if let Some(active) = self.active {
+             // Head and body are zeroed whatever the phase — every one-shot published so far
+             // declares them unused, and a policy trained with `zero_command_padding` expects
+@@ -851,14 +920,21 @@
+                 ..Command::default()
+             };
+             (Net::Skill(active.index), c, label)
+-        } else if let Some(phase) = self.ground_pick {
+-            // The twist slots carry the phase encoding; head and body are zero-padded,
+-            // mirroring the training env's `zero_command_padding`. The mouth stays live, so a
+-            // client can close the beak on what the pick is reaching for.
++        } else if let Some(pick) = self.ground_pick.filter(|p| p.phase < 0.0) {
++            // Run the normal zero-speed policy until the beak is ready. Repeating
++            // ground_pick frame zero here would alter its input history.
++            pick_open = pick.frame().1;
++            (Net::Stand, Command::default(), "stand".into())
++        } else if let Some(pick) = self.ground_pick {
++            // Never present a negative phase to the network while pre-opening.
++            let (phase, opening) = pick.frame();
++            pick_open = opening;
+             let angle = std::f64::consts::TAU * phase;
+             let c = Command {
+                 twist: [angle.cos(), angle.sin(), 0.0],
+-                mouth: command.mouth,
++                mouth: opening.map_or(command.mouth, |fraction| {
++                    duck_control::model::mouth_command(duck_control::model::mouth_target(fraction))
++                }),
+                 ..Command::default()
+             };
+             (Net::GroundPick, c, "ground_pick".into())
+@@ -1065,9 +1141,9 @@
+ 
+         // Advance the windows, after the tick that used them — the prototype advances its
+         // phase after the motor write.
+-        if let Some(phase) = self.ground_pick.as_mut() {
+-            *phase += dt / self.skills.ground_pick_period;
+-            if *phase >= self.skills.ground_pick_end_phase {
++        if let Some(pick) = self.ground_pick.as_mut() {
++            pick.advance(dt, self.skills.ground_pick_period);
++            if pick.phase >= self.skills.ground_pick_end_phase {
+                 self.ground_pick = None;
+             }
+         }
+@@ -1086,6 +1162,7 @@
+             gain,
+             busy: self.busy(),
+             drives_mouth,
++            pick_open,
+         })
+     }
+ }
+@@ -1158,6 +1235,95 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    #[test]
++    fn zero3w_pick_cycle_uses_the_low_hold_for_closure() {
++        let mut p = PickCycle::new(true);
++        for i in 0..155 {
++            let (phase, opening) = p.frame();
++            let open = opening.unwrap();
++            assert!((0.0..=PICK_OPEN).contains(&open));
++            if i <= 15 { assert_eq!(phase, 0.0); }
++            if (15..=90).contains(&i) { assert!((open - PICK_OPEN).abs() < 1e-9); }
++            if i == 95 { assert!((open - PICK_OPEN / 2.0).abs() < 1e-9); }
++            if i >= 100 { assert!(open < 1e-9); }
++            p.advance(0.020, 4.0);
++        }
++        assert!(p.phase >= 0.7);
++        assert_eq!(PickCycle::new(false).frame(), (0.0, None));
++    }
++
++    #[test]
++    fn zero3w_pick_has_tick_local_priority_over_pad_and_idle() {
++        use duck_control::model::mouth_target;
++        let choose = crate::pick_mouth_target;
++        assert_eq!(choose(Some(PICK_OPEN), None, None, 0.0), mouth_target(PICK_OPEN));
++        assert_eq!(choose(Some(0.0), Some(1.0), Some(0.8), 1.0), mouth_target(0.0));
++        assert_eq!(choose(None, None, None, 0.2), mouth_target(0.2));
++        assert_eq!(choose(None, Some(0.3), Some(0.8), 0.0), mouth_target(0.8));
++    }
++
++    #[test]
++    #[ignore = "requires the deployed zero3w policies and ONNX Runtime"]
++    fn zero3w_pick_real_model_replay() {
++        let path = |key| std::path::PathBuf::from(std::env::var_os(key).unwrap());
++        let load = || {
++            let policy = Policy::load(&duck_control::policy::PolicyPaths {
++                walk: path("ZERO3W_WALK"), stand: Some(path("ZERO3W_STAND")),
++                ground_pick: Some(path("ZERO3W_PICK")), ..Default::default()
++            }, 0.05).unwrap();
++            Controller::new(policy, Tuning { gain: 5, action_scale: 0.7, ..Default::default() }, SkillTuning::default())
++        };
++        let mut c = load();
++        let mut original = load();
++        assert!(c.matches_pick());
++        let sensors = duck_control::Sensors::default();
++        let cmd = Command::default();
++        c.start_ground_pick_for(true).unwrap();
++        assert!(c.preopening());
++        assert!(c.start_ground_pick_for(true).is_err());
++        for tick in 0..155 {
++            if tick == 15 { original.start_ground_pick_for(false).unwrap(); }
++            let s = c.step(&sensors, &cmd, false, 0.02, 1.0).unwrap();
++            assert_eq!(s.label, if tick < 15 { "stand" } else { "ground_pick" });
++            assert!(!s.drives_mouth);
++            let fraction = s.pick_open.unwrap();
++            if tick == 15 { assert!((fraction - PICK_OPEN).abs() < 1e-9); }
++            if tick >= 100 { assert!(fraction < 1e-9); }
++            let angle = crate::pick_mouth_target(s.pick_open, None, None, 0.0);
++            if [0, 8, 15, 89, 90, 95, 100, 154].contains(&tick) {
++                println!("tick={tick} fraction={fraction:.5} joint34_deg={:.3}",angle.to_degrees());
++            }
++            {
++                let old = original.step(&sensors, &cmd, false, 0.02, 1.0).unwrap();
++                assert_eq!(old.label, s.label);
++                assert_eq!(old.gain, s.gain);
++                assert!(old.pick_open.is_none());
++                for j in 0..NUM_JOINTS {
++                    if j != MOUTH_INDEX {
++                        assert!((old.targets[j]-s.targets[j]).abs() < 1e-5, "tick={tick} joint={j}");
++                    }
++                }
++            }
++        }
++        assert!(!c.busy());
++        assert!(c.step(&sensors, &cmd, false, 0.02, 1.0).unwrap().pick_open.is_none());
++        for cancel in 0..4 {
++            c.start_ground_pick_for(true).unwrap();
++            for _ in 0..(if cancel == 3 { 6 } else { 20 }) { c.step(&sensors, &cmd, false, 0.02, 1.0).unwrap(); }
++            match cancel {
++                0 | 3 => c.interrupt_pick(),
++                1 => c.stop_moves(),
++                _ => c.reset_for_home(),
++            }
++            assert!(!c.busy());
++            assert!(c.step(&sensors, &cmd, false, 0.02, 1.0).unwrap().pick_open.is_none());
++        }
++        c.skills.ground_pick_period = 3.0;
++        c.start_ground_pick_for(true).unwrap();
++        assert!(c.step(&sensors, &cmd, false, 0.02, 1.0).unwrap().pick_open.is_none());
++    }
++
+ 
+     #[test]
+     fn a_contractless_skill_is_refused_only_when_the_deployment_home_is_not_the_built_in_one() {
+--- a/robotd/src/main.rs
++++ b/robotd/src/main.rs
+@@ -748,6 +748,10 @@
+ /// and 0 is closed for both families: −5°, past shut, so the beak grips what it holds.
+ fn mouth_wanted(theremin: Option<f64>, chorale: Option<f64>, open: f64) -> f64 {
+     duck_control::model::mouth_target(chorale.or(theremin).unwrap_or(open))
++}
++
++fn pick_mouth_target(pick: Option<f64>, theremin: Option<f64>, chorale: Option<f64>, open: f64) -> f64 {
++    pick.map_or_else(|| mouth_wanted(theremin, chorale, open), duck_control::model::mouth_target)
+ }
+ 
+ /// [`drop_unloadable_overrides`] with the check injected, so its two rules can be tested on a
+@@ -4046,7 +4050,10 @@
+                         Err(reason) => tracing::warn!(skill = what, reason, "skill refused"),
+                     };
+                     if requests.ground_pick && !home_recovery && !safety.fallen() {
+-                        outcome("ground_pick", controller.start_ground_pick());
++                        outcome(
++                            "ground_pick",
++                            controller.start_ground_pick_for(feetech && policy_cfg.mode == Mode::Walk),
++                        );
+                     }
+                     if requests.sit_toggle && !home_recovery {
+                         match controller.sit_toggle() {
+@@ -4757,7 +4764,8 @@
+                         // break a move that was working.
+                         && controller
+                             .as_ref()
+-                            .is_some_and(|c| !c.busy() && !c.is_sitting());
++                            // Do not extend the intentional bend's fall exclusion into the lead-in.
++                            .is_some_and(|c| (!c.busy() || c.preopening()) && !c.is_sitting());
+                     match fresh.as_ref() {
+                         Some(fresh) if eligible && safety.imu_ready() => {
+                             if falling.observe(&fresh.imu, period) {
+@@ -5429,6 +5437,11 @@
+             && imu_warm
+             && !powered_off;
+ 
++        if let Some(c) = controller.as_mut()
++            && (!driving || shutdown_sit.is_some() || (c.preopening() && safety.fallen()))
++        {
++            c.interrupt_pick();
++        }
+         if driving && !was_driving {
+             // Starting fresh: a stale previous action in the observation, or a filter
+             // anchored to where the robot was a minute ago, would both show up as a lurch.
+@@ -5511,6 +5524,7 @@
+         // drove. Then nothing below writes the mouth servo: what wanted the mouth goes into the
+         // next tick's mouth command instead.
+         let mut policy_mouth = false;
++        let mut pick_open = None;
+         let (mut targets, gain, moving, policy_label) = match (driving, sensors.as_ref()) {
+             // The limp-fall sequence, before anything else — `driving` is false throughout,
+             // so without this it would fall through to the hold branch and the robot would
+@@ -5584,6 +5598,7 @@
+                 match controller.step(sensors, &adapted, snapshot.pose.active, dt, scale_mult) {
+                     Ok(step) => {
+                         policy_mouth = step.drives_mouth;
++                        pick_open = step.pick_open;
+                         (
+                             step.targets,
+                             step.gain,
+@@ -5805,18 +5820,21 @@
+             imu_warm,
+             powered_off,
+         );
+-        if (driving || (feetech && mouth_ready))
+-            && theremin_state.is_none()
+-            && chorale_state.is_none()
+-            && !policy_mouth
+-        {
+-            targets[duck_control::model::MOUTH_INDEX] = duck_control::model::mouth_target(open);
+-        }
+-        mouth_command = duck_control::model::mouth_command(mouth_wanted(
++        // Pick data is per tick. No timer or queued RPC survives a stop or a policy change.
++        let pick_open = pick_open.filter(|_| driving && feetech && mouth_ready && !policy_mouth);
++        let wanted = pick_mouth_target(
++            pick_open,
+             theremin_mouth,
+             chorale_state.is_some().then_some(chorale_mouth),
+             open,
+-        ));
++        );
++        if pick_open.is_some()
++            || ((driving || (feetech && mouth_ready))
++                && theremin_state.is_none() && chorale_state.is_none() && !policy_mouth)
++        {
++            targets[duck_control::model::MOUTH_INDEX] = wanted;
++        }
++        mouth_command = duck_control::model::mouth_command(wanted);
+ 
+         // The next feature row pairs its reading with this command.
+         if let Some(watch) = pickup_watch.as_mut() {
+@@ -5873,7 +5891,7 @@
+             overran: tick_start.elapsed() > period,
+             flashlight: state.flashlight.load(Ordering::Relaxed) != 0,
+             // What a client asked the beak to do, or the chorale singing through it.
+-            mouth: snapshot.mouth.max(chorale_mouth),
++            mouth: pick_open.unwrap_or_else(|| snapshot.mouth.max(chorale_mouth)),
+             sounds_played: voice.as_ref().map(|v| v.played()),
+         });
+ 

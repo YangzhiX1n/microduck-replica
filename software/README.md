@@ -4,6 +4,8 @@
 
 官方运行时 [`pollen-robotics/microduck`](https://github.com/pollen-robotics/microduck) 是照 Dynamixel XL330 写的，本仓库主线用飞特 HD-1910，所以主程序要改。
 
+[ZERO 3W 开发记录与源码](zero3w/README.md) · HD-1910、手柄、J6 测距、捡取与离线工作台
+
 ## 现在用的软件一览
 
 | 软件 | 干什么 | 在哪、怎么用 | 许可 |

@@ -1,0 +1,38 @@
+{
+  "name": "microduck-3w",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {"node": ">=24.10"},
+  "exports": "./src/index.ts",
+  "files": ["src", "client"],
+  "dependencies": {
+    "@agnes/plugin-runtime": "0.0.0",
+    "@agnes/extension-api": "^5.0.0",
+    "@sinclair/typebox": "0.34.33"
+  },
+  "peerDependencies": {"react": "18.3.1"},
+  "agnes": {
+    "application": {
+      "id": "microduck-3w",
+      "presentation": {
+        "home": "microduck-3w#microduck-3w",
+        "navigation": {"entries":["microduck-3w#microduck-3w"]}
+      }
+    },
+    "plugins": [{
+      "export": "main",
+      "apiRange": "^5.0.0",
+      "id": "ext:microduck-3w/main",
+      "inject": ["tools","services"],
+      "capabilities": {"ui":true}
+    }],
+    "clientDescriptors": [{"rowId":"ext:microduck-3w/main","path":"./client/agnes.client.json"}],
+    "hostProvidedExternals": {
+      "@agnes/plugin-runtime": "0.0.0",
+      "@agnes/extension-api": "^5.0.0",
+      "@sinclair/typebox": "0.34.33"
+    },
+    "provides":["tool","ui"]
+  }
+}

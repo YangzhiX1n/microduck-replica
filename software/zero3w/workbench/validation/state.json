@@ -1,0 +1,28 @@
+{
+  "t": "state",
+  "robotd_ok": true,
+  "mode": "motion",
+  "phase": "control",
+  "posture": "holding",
+  "build": "1fa8438-feetech-ft6-control.43",
+  "robotd_age_ms": 125,
+  "battery": {
+    "pct": 58.772331266259314,
+    "volts": 7.5403573002601485
+  },
+  "servos": {
+    "online": 15,
+    "total": 15
+  },
+  "imu": {
+    "status": "ok"
+  },
+  "loop": {
+    "hz": 50.036343554754325,
+    "target": 50.0
+  },
+  "estop": {
+    "state": "ready",
+    "why": ""
+  }
+}

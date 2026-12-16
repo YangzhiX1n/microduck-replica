@@ -1,0 +1,74 @@
+--- a/padd/src/feetech/main.rs
++++ b/padd/src/feetech/main.rs
+@@ -780,14 +780,13 @@
+             // two describe one instant, and sending them separately was two `write_all`
+             // and two `flush` syscalls a tick to say so.
+             frame.push(proto::Call::RobotMove(proto::MoveParams::default()));
+-            // The prototype's alpha mapping, signs included (its head_pitch/head_yaw
+-            // joint axes are inverted relative to stick direction — verified on
+-            // hardware there, kept verbatim here).
++            // ZERO 3W: reverse the right stick only in head mode. Apply the signs here,
++            // after input normalization, so the same axes keep their drive and pose signs.
+             frame.push(proto::Call::RobotHead(proto::HeadParams {
+-                neck_pitch: right_y * limits.head_rad,
++                neck_pitch: -right_y * limits.head_rad,
+                 head_pitch: -left_y * limits.head_rad,
+                 head_yaw: -left_x * limits.head_rad,
+-                head_roll: right_x * limits.head_rad,
++                head_roll: -right_x * limits.head_rad,
+                 alpha: None,
+             }));
+         }
+@@ -2762,6 +2761,43 @@
+     }
+ 
+     #[test]
++    fn zero3w_head_right_stick_is_local_to_head_mode() {
++        let args = Args::try_parse_from(["padd-feetech"]).unwrap();
++        let limits = input_settings::Settings {
++            mouth_percent: 20.0,
++            head_rad: 2.5,
++        };
++        let keys = keymap::Config::from_json(include_str!("3w.json")).unwrap();
++        let mut frame = Vec::new();
++        for (rx, ry, neck, roll) in [
++            (0.0, 1.0, -2.5, 0.0),
++            (0.0, -1.0, 2.5, 0.0),
++            (1.0, 0.0, 0.0, -2.5),
++            (-1.0, 0.0, 0.0, 2.5),
++            (-0.5, 0.25, -0.625, 1.25),
++            (0.0, 0.0, 0.0, 0.0),
++        ] {
++            let axes = [0.5, -0.25, rx, ry];
++            stick_frame_keys(&mut frame, Mode::Head, false, &args, limits, axes, &keys, false);
++            let [proto::Call::RobotMove(stop), proto::Call::RobotHead(h)] = &frame[..] else {
++                panic!("head mode must stop walking and send just the head pose");
++            };
++            assert_eq!([stop.vx, stop.vy, stop.vyaw], [0.0; 3]);
++            assert_eq!([h.neck_pitch, h.head_roll], [neck, roll]);
++            assert_eq!([h.head_pitch, h.head_yaw], [0.625, -1.25]);
++            stick_frame_keys(&mut frame, Mode::Drive, false, &args, limits, axes, &keys, false);
++            let [proto::Call::RobotMove(d), proto::Call::RobotHead(walk)] = &frame[..] else {
++                panic!("daily walk with extra head yaw");
++            };
++            assert_eq!([d.vx, d.vy, d.vyaw], [-0.075, -0.15, -1.5 * rx]);
++            assert_eq!(walk.head_yaw, -2.5 * ry);
++            stick_frame_keys(&mut frame, Mode::BodyPose, false, &args, limits, axes, &keys, false);
++            let proto::Call::RobotPose(body) = &frame[1] else { panic!("body intent") };
++            assert_eq!([body.pitch, body.roll], [ry * BODY_MAX_ANGLE, rx * BODY_MAX_ANGLE]);
++        }
++    }
++
++    #[test]
+     fn head_and_body_pose_stop_walking_and_keep_the_source_axes() {
+         let args = Args::try_parse_from(["padd-feetech"]).unwrap();
+         let limits = input_settings::Settings {
+@@ -2784,7 +2820,7 @@
+                 head.head_yaw,
+                 head.head_roll
+             ],
+-            [0.25, -0.25, -0.25, 0.25]
++            [-0.25; 4]
+         );
+         stick_frame(
+             &mut frame,

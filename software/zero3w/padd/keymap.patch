@@ -1,0 +1,70 @@
+--- a/padd/src/feetech/keymap.rs
++++ b/padd/src/feetech/keymap.rs
+@@ -569,6 +569,9 @@
+     /// The two triggers as keys (lt, rt): down, and "waiting for a release first".
+     trigger_down: [bool; 2],
+     trigger_blocked: [bool; 2],
++    // A matched combo owns its second key until that key is released, even if
++    // the user releases the modifier first. Reset along with the pad session.
++    consumed: [bool; 14],
+     holds: BTreeMap<Key, (Option<Instant>, bool)>,
+     chain: Option<Key>,
+ }
+@@ -624,6 +627,9 @@
+             self.trigger_down[1] && !self.trigger_blocked[1],
+         ];
+         let level = |key: Key| -> bool {
++            if self.consumed[key] {
++                return false;
++            }
+             match key {
+                 LT => triggers[0],
+                 RT => triggers[1],
+@@ -632,6 +638,17 @@
+         };
+         // Mouth: a trigger is analogue (and, as always, not gated); any other key is open or shut.
+         let pull = |key: Key| -> f64 {
++            if self.consumed[key] {
++                return 0.0;
++            }
++            // Only a trigger used as a combo suffix needs this pre-threshold
++            // guard. Unrelated analogue mouth bindings stay proportional.
++            if (key == LT || key == RT)
++                && !triggers[key - LT]
++                && self.modifiers_down.keys().any(|m| config.combo(*m, key).is_some())
++            {
++                return 0.0;
++            }
+             match key {
+                 LT => t.lt,
+                 RT => t.rt,
+@@ -697,6 +714,9 @@
+ 
+     fn edge(&mut self, config: &Config, in_use: &[Key], key: Key, down: bool, out: &mut Out) {
+         if down {
++            if self.consumed[key] {
++                return;
++            }
+             let is_modifier = in_use.contains(&key);
+             for m in in_use {
+                 if *m != key
+@@ -710,6 +730,11 @@
+                             key,
+                         },
+                     });
++                    self.consumed[key] = true;
++                    self.holds.remove(&key);
++                    if self.chain == Some(key) {
++                        self.chain = None;
++                    }
+                     self.modifiers_down.insert(*m, true);
+                     if is_modifier {
+                         self.modifiers_down.insert(key, true);
+@@ -723,6 +748,7 @@
+             }
+             self.fire_single(config, key, out);
+         } else {
++            self.consumed[key] = false;
+             if let Some(combo_happened) = self.modifiers_down.remove(&key)
+                 && !combo_happened
+             {
