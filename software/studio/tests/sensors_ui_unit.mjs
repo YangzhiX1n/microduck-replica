@@ -87,7 +87,7 @@ test('status cards distinguish hardware data, simulation and camera service evid
   assert.equal(ui.tofBandStatus({ ...frame(), status: [5] }).state, 'error');
 });
 
-test('band reader checks once per ten seconds and cancels both independent requests', async () => {
+test('band reader refreshes ToF independently every second and cancels both independent requests', async () => {
   assert.equal(typeof ui.createSensorBandReader, 'function');
   const c = clock(), values = [], calls = [];
   const reader = ui.createSensorBandReader({ ...c, onValue: v => values.push(v), request: async (kind, signal) => {
@@ -98,11 +98,14 @@ test('band reader checks once per ten seconds and cancels both independent reque
   assert.equal(calls.length, 2);
   assert.equal(values.at(-1).camera.word, '测试画面');
   assert.equal(values.at(-1).tof.word, '500 mm');
-  c.advance(3000); await tick(); assert.equal(values.at(-1).tof.state, 'unknown');
-  c.advance(6999); await tick(); assert.equal(calls.length, 2);
-  c.advance(1); await tick(); assert.equal(calls.length, 4);
+  for (let i = 0; i < 10; i++) {
+    c.advance(1000); await tick();
+    assert.equal(values.at(-1).tof.state, 'online');
+  }
+  assert.equal(calls.filter(c => c.kind === 'camera').length, 2);
+  assert.equal(calls.filter(c => c.kind === 'tof').length, 11);
   reader.stop(); assert.equal(c.count, 0);
-  c.advance(20000); await tick(); assert.equal(calls.length, 4);
+  c.advance(20000); await tick(); assert.equal(calls.length, 13);
   const finishes = [], signals = [];
   const pendingReader = ui.createSensorBandReader({ ...c, onValue: v => values.push(v), request: (kind, signal) => {
     signals.push(signal); return new Promise(resolve => finishes.push(resolve));
@@ -111,6 +114,44 @@ test('band reader checks once per ten seconds and cancels both independent reque
   pendingReader.stop(); assert.equal(signals.every(s => s.aborted), true);
   for (const finish of finishes) finish({ ok: true, data: frame() });
   await tick(); assert.equal(values.length, before); assert.equal(c.count, 0);
+});
+
+test('a stalled camera does not block changing ToF ranges or hide a real outage', async () => {
+  const c = clock(), values = [];
+  let requests = 0;
+  const reader = ui.createSensorBandReader({ ...c, onValue: v => values.push(v), request: async kind => {
+    if (kind === 'camera' || ++requests > 2) return new Promise(() => {});
+    const data = frame();
+    data.distance_mm[0] = requests === 1 ? 96 : 320;
+    return { ok: true, data };
+  } });
+  reader.start(); await tick();
+  assert.equal(values.at(-1).tof.word, '96 mm');
+  c.advance(1000); await tick();
+  assert.equal(values.at(-1).tof.word, '320 mm');
+  c.advance(1000); await tick();
+  c.advance(1999); await tick();
+  assert.equal(values.at(-1).tof.state, 'online');
+  c.advance(1); await tick();
+  assert.equal(values.at(-1).tof.state, 'unknown');
+  assert.equal(requests, 3);
+  reader.stop(); assert.equal(c.count, 0);
+});
+
+test('off and absent ToF retain slow checks and resume fast reads on recovery', async () => {
+  for (const power of ['off', 'absent']) {
+    const c = clock();
+    let reads = 0;
+    const reader = ui.createSensorBandReader({ ...c, onValue() {}, request: async kind => {
+      if (kind === 'camera') return { ok: true, data: { source: 'test' } };
+      return { ok: true, data: ++reads === 1 ? { power } : frame() };
+    } });
+    reader.start(); await tick();
+    c.advance(9999); await tick(); assert.equal(reads, 1);
+    c.advance(1); await tick(); assert.equal(reads, 2);
+    c.advance(1000); await tick(); assert.equal(reads, 3);
+    reader.stop(); assert.equal(c.count, 0);
+  }
 });
 
 test('band expires old success during a hanging refresh and never accepts stale HTTP data', async () => {

@@ -150,15 +150,17 @@ export function tofBandStatus(data) {
   return { state: 'error', word: '读取失败', small: '点开查看详情' };
 }
 
-/** Low-frequency presence checks only. No video pipeline or service-start requests. */
-export function createSensorBandReader({ request, onValue, intervalMs = 10000, staleMs = 20000,
+/** Keep fresh ToF frames visible without speeding up camera checks or starting services. */
+export function createSensorBandReader({ request, onValue, intervalMs = 10000, tofIntervalMs = 1000, staleMs = 20000,
   now = () => performance.now(), setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout }) {
-  let generation = 0, active = false, timer = null;
-  const controllers = new Set(), expiry = new Map();
+  let generation = 0, active = false;
+  const timers = new Map(), controllers = new Set(), expiry = new Map();
   let values = { camera: checkingBand(), tof: checkingBand() };
   const emit = (kind, value) => { values = { ...values, [kind]: value }; onValue(values); };
   const stop = () => {
-    active = false; generation++; clearTimeout(timer);
+    active = false; generation++;
+    for (const timer of timers.values()) clearTimeout(timer);
+    timers.clear();
     for (const timeout of expiry.values()) clearTimeout(timeout);
     expiry.clear(); for (const controller of controllers) controller.abort(); controllers.clear();
   };
@@ -189,12 +191,15 @@ export function createSensorBandReader({ request, onValue, intervalMs = 10000, s
       if (active && current === generation) emit(kind, uncheckedBand('状态已过期，等待检查'));
     }, expiresIn));
   };
-  const read = async current => {
-    await Promise.allSettled(['camera', 'tof'].map(kind => readOne(kind, current)));
-    if (active && current === generation) timer = setTimeout(() => read(current), intervalMs);
+  const read = async (kind, current) => {
+    await readOne(kind, current);
+    if (!active || current !== generation) return;
+    const ready = kind === 'tof' && ['online', 'waiting', 'simulated'].includes(values.tof.state);
+    timers.set(kind, setTimeout(() => read(kind, current), ready ? tofIntervalMs : intervalMs));
   };
   return { start() {
-    stop(); active = true; values = { camera: checkingBand(), tof: checkingBand() }; onValue(values); read(generation);
+    stop(); active = true; values = { camera: checkingBand(), tof: checkingBand() }; onValue(values);
+    read('camera', generation); read('tof', generation);
   }, stop };
 }
 
